@@ -27,22 +27,18 @@ body{background:#fff;color:#080808;font-family:'Instrument Sans','Google Sans','
 /* ── 돌탑 ── */
 .stage{position:relative;display:grid;place-items:center;min-height:0;padding:8px 3% 24px}
 .stage{overflow:hidden}
-.cairn{position:absolute;left:50%;bottom:5vh;display:flex;flex-direction:column-reverse;align-items:center;transform-origin:50% 100%;transform:translateX(-50%)}
+.cairn{position:absolute;left:50%;bottom:5vh;display:flex;flex-direction:column-reverse;align-items:center;transform-origin:50% 100%;transform:translateX(-50%);visibility:hidden}   /* 크기·자리 맞춘 뒤에 보임 */
 .stone{position:relative;display:block;user-select:none;-webkit-user-drag:none;pointer-events:auto}
 .stone img{display:block;width:100%;height:auto;pointer-events:none;user-select:none;-webkit-user-drag:none;
   filter:drop-shadow(0 6px 8px rgba(0,0,0,.18));transition:transform .4s cubic-bezier(.2,.8,.2,1)}
 .stone:hover img{transform:translateY(-8px)}
-.stone{opacity:0}
-.stone.in{opacity:1;animation:settle .85s cubic-bezier(.3,0,.25,1) both}
-@keyframes settle{0%{transform:translate(var(--x),-60vh) rotate(calc(var(--r) * 5))}
-  80%{transform:translate(var(--x),4px) rotate(var(--r))}100%{transform:translate(var(--x),0) rotate(var(--r))}}
-.stone.in{transform:translate(var(--x),0) rotate(var(--r))}
+.stone{transform:translate(var(--x),0) rotate(var(--r))}   /* 처음부터 쌓인 채로 */
 @media (max-width:740px){
   .nav{flex-direction:column;align-items:flex-start;padding:16px 5% 8px;gap:8px}
   .nav ul{gap:4px 12px;flex-wrap:wrap}
   .nav li a{font-size:13px}
 }
-@media (prefers-reduced-motion:reduce){.nav li.on::before{animation:none}.stone.in{animation:none}}
+@media (prefers-reduced-motion:reduce){.nav li.on::before{animation:none}}
 
 
 #petals{position:fixed;inset:0;width:100%;height:100%;z-index:20;pointer-events:none}   /* 100vw/100vh 대신 화면 그대로: 아이폰 사파리에서 100vh가 주소창만큼 더 커서 꽃이 늘어나고 손가락 위치와 어긋났음 */   /* 꽃 더미: 클릭은 아래 도면으로 통과 */
@@ -103,12 +99,13 @@ header.nav{position:relative;z-index:30;background:#fff}   /* 메뉴는 꽃 위�
     const h = cairn.offsetHeight, w = Math.max(...STONES.map(s => s.w)) + 40;
     const k = Math.min(1.25, (st.height * .92 - innerHeight * .05) / h, (innerWidth * (innerWidth < 740 ? .62 : .8)) / w);
     cairn.style.transform = `translateX(-50%) scale(${k})`;
+    // 모바일: 탑을 남는 공간의 세로 가운데로 (PC는 바닥 쪽 그대로)
+    cairn.style.bottom = innerWidth < 740 ? Math.max(0, (st.height - h * k) / 2) + 'px' : '';
   }
   let loaded = 0;
   els.forEach((el, i) => el.querySelector('img').onload = () => {
     if (++loaded < els.length) return;
-    fit();
-    els.forEach((e, j) => setTimeout(() => e.classList.add('in'), 200 + j * 420));   // 바닥 돌부터 하나씩 얹힘
+    fit(); cairn.style.visibility = 'visible';
   });
   addEventListener('resize', fit);
 })();
