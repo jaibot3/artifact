@@ -4,8 +4,8 @@
 <link rel="icon" href="favicon.ico" type="image/x-icon">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&family=Jost:wght@400;700&display=swap" rel="stylesheet">
-<!-- 인덱스: 절 앞 돌탑처럼 돌 4개를 쌓아 둔 화면 (초안: 링크 없음).
-     돌 순서·크기·기울기는 아래 STONES 배열만 바꾸면 됨. 아래쪽(첫 줄)이 바닥 돌. -->
+<!-- 인덱스: 절 앞 돌탑처럼 돌 4개를 쌓아 둔 화면. 돌은 마우스·손가락으로 끌어서 다시 쌓거나 옆에 내려놓을 수 있음.
+     처음 순서·크기·기울기는 아래 STONES 배열만 바꾸면 됨. 아래쪽(첫 줄)이 바닥 돌. -->
 <style>
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{background:#fff;color:#080808;font-family:'Instrument Sans','Google Sans','Jost','Apple SD Gothic Neo','Malgun Gothic',sans-serif;
@@ -27,12 +27,14 @@ body{background:#fff;color:#080808;font-family:'Instrument Sans','Google Sans','
 /* ── 돌탑 ── */
 .stage{position:relative;display:grid;place-items:center;min-height:0;padding:8px 3% 24px}
 .stage{overflow:hidden}
-.cairn{position:absolute;left:50%;bottom:5vh;display:flex;flex-direction:column-reverse;align-items:center;transform-origin:50% 100%;transform:translateX(-50%);visibility:hidden}   /* 크기·자리 맞춘 뒤에 보임 */
-.stone{position:relative;display:block;user-select:none;-webkit-user-drag:none;pointer-events:auto}
-.stone img{display:block;width:100%;height:auto;pointer-events:none;user-select:none;-webkit-user-drag:none;
-  filter:drop-shadow(0 6px 8px rgba(0,0,0,.18));transition:transform .4s cubic-bezier(.2,.8,.2,1)}
-.stone:hover img{transform:translateY(-8px)}
-.stone{transform:translate(var(--x),0) rotate(var(--r))}   /* 처음부터 쌓인 채로 */
+.cairn{position:absolute;left:50%;bottom:5vh;transform-origin:50% 100%;visibility:hidden}   /* 크기·자리 맞춘 뒤에 보임. 자리·배율은 스크립트가 정함 */
+.cairn.ready{transition:transform .45s cubic-bezier(.2,.8,.2,1)}
+.stone{position:absolute;left:50%;bottom:0;border-radius:38%;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}   /* 둥근 모서리: 투명한 귀퉁이는 안 잡히게 */
+.stone img{display:block;width:100%;height:auto;pointer-events:none;-webkit-user-drag:none;
+  filter:drop-shadow(0 6px 8px rgba(0,0,0,.18));transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+@media (hover:hover){.stone:hover img{transform:translateY(-4px)}}
+.stone.held{cursor:grabbing}
+.stone.held img{transform:scale(1.04)}
 @media (max-width:740px){
   .nav{flex-direction:column;align-items:flex-start;padding:16px 5% 8px;gap:8px}
   .nav ul{gap:4px 12px;flex-wrap:wrap}
@@ -81,33 +83,172 @@ header.nav{position:relative;z-index:30;background:#fff}   /* 메뉴는 꽃 위�
     { src: 'idx_stone3.webp', w: 186, x:  -8, r: -4, lap: 96 },
     { src: 'idx_stone4.webp', w: 128, x:   6, r:  6, lap: 30 },
   ];
-  const cairn = document.getElementById('plan');
-  const els = STONES.map(s => {
+  const cairn = document.getElementById('plan'), stage = document.querySelector('.stage');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const SINK = 10;          // 새로 만난 돌끼리 겹쳐 앉는 깊이 (처음 짝은 lap에서 계산한 깊이를 그대로 씀)
+  const COL = 3;            // 윤곽을 재는 세로줄 간격(px)
+  // 좌표: 탑 바닥 가운데가 (0,0), 위쪽이 +. x·y는 돌의 중심, tx·ty는 가야 할 자리
+  const stones = STONES.map(s => {
     const el = document.createElement('span');
-    el.className = 'stone';
-    el.style.width = s.w + 'px';
-    el.style.marginBottom = -s.lap + 'px';   // 아래 돌 위로 lap만큼 내려앉음 (뒤에 오는 돌이 위에 그려짐)
-    el.style.setProperty('--x', s.x + 'px'); el.style.setProperty('--r', s.r + 'deg');
-    el.innerHTML = `<img src="${s.src}" alt="">`;
+    el.className = 'stone'; el.style.width = s.w + 'px';
+    el.innerHTML = `<img src="${s.src}" alt="" draggable="false">`;
     cairn.appendChild(el);
-    return el;
+    return { ...s, el, img: el.firstChild, v: 0, ground: false, front: false };
   });
+  let k = 1, kMax = 1, baseH = 0, held = null, raf = 0;
+  const sinks = new Map(), pair = (up, low) => up.src + '>' + low.src;
+
+  // 기울인 돌의 실제 윤곽: 세로줄마다 가장 높은 곳·낮은 곳
+  function outline(s) {
+    s.h = s.w * s.img.naturalHeight / s.img.naturalWidth;
+    const n = Math.ceil(Math.hypot(s.w, s.h) / 2 / COL), size = (2 * n + 1) * COL;
+    s.col = new Map();
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.translate(size / 2, size / 2); g.rotate(s.r * Math.PI / 180);
+      g.drawImage(s.img, -s.w / 2, -s.h / 2, s.w, s.h);
+      const d = g.getImageData(0, 0, size, size).data;
+      for (let i = -n; i <= n; i++) {
+        const px = (i + n) * COL + (COL >> 1); let a = -1, b = -1;
+        for (let y = 0; y < size; y++) if (d[(y * size + px) * 4 + 3] > 128) { if (a < 0) a = y; b = y; }
+        if (a >= 0) s.col.set(i, [size / 2 - a, size / 2 - b - 1]);
+      }
+    } catch (_) {           // 파일을 직접 연 경우처럼 픽셀을 못 읽으면 타원으로 대신
+      for (let i = -n; i <= n; i++) {
+        const t = i * COL / (s.w / 2);
+        if (Math.abs(t) < 1) { const y = s.h / 2 * Math.sqrt(1 - t * t); s.col.set(i, [y, -y]); }
+      }
+    }
+    const xs = [...s.col.keys()];
+    s.left = Math.min(...xs) * COL; s.right = Math.max(...xs) * COL;
+    s.top = Math.max(...[...s.col.values()].map(c => c[0]));
+    s.foot = -Math.min(...[...s.col.values()].map(c => c[1]));   // 땅에 놓였을 때 중심 높이
+  }
+  // up을 low 위로 떨어뜨렸을 때 처음 닿는 중심 높이
+  function touchY(up, ux, low, lx, ly) {
+    const off = Math.round((ux - lx) / COL); let y = -Infinity;
+    for (const [i, c] of up.col) { const l = low.col.get(i + off); if (l) y = Math.max(y, ly + l[0] - c[1]); }
+    return y;
+  }
+  const clampX = (s, x) => {
+    const half = innerWidth / 2 / kMax - 6;
+    return Math.max(-half - s.left, Math.min(half - s.right, x));
+  };
+  // 낮은 돌부터 차례로 내려앉힘. 중심이 다른 돌 위에 있으면 그 위에, 아니면 땅에.
+  function settle(dropped) {
+    const rest = stones.filter(s => s !== held);
+    const order = [...rest].sort((a, b) => (a === dropped ? a.y : a.ty) - (b === dropped ? b.y : b.ty)), done = [];
+    order.forEach((s, i) => {
+      s.tx = clampX(s, s === dropped ? s.x : s.tx);
+      let y = s.foot, on = null;
+      for (const o of done) {
+        const m = (o.right - o.left) * .08;
+        if (s.tx < o.tx + o.left + m || s.tx > o.tx + o.right - m) continue;
+        const t = touchY(s, s.tx, o, o.tx, o.ty) - (sinks.get(pair(s, o)) ?? SINK);
+        if (t > y) { y = t; on = o; }
+      }
+      if (s === dropped) {
+        s.front = !on;
+        if (!on) {          // 옆에 내려놓음: 땅에 있는 돌과 겹치면 옆으로 비켜 앉음 (자리가 없으면 앞에 겹쳐 놓임)
+          const side = rest.filter(o => o !== s && o.ground).sort((a, b) => Math.abs(a.tx - s.tx) - Math.abs(b.tx - s.tx));
+          for (const o of side) {
+            if (s.tx + s.right <= o.tx + o.left || s.tx + s.left >= o.tx + o.right) continue;
+            s.tx = clampX(s, s.tx < o.tx ? o.tx + o.left - s.right - 4 : o.tx + o.right - s.left + 4);
+          }
+        }
+      }
+      s.ty = y; s.ground = !on;
+      s.z = on ? on.z + 1 : (s.front ? 10 : 0) + i;
+      s.el.style.zIndex = s.z;
+      done.push(s);
+    });
+    if (!held) zoom();
+    run();
+  }
+  // 탑이 화면보다 높아지면 그만큼만 줄임
+  function zoom() {
+    const room = stage.clientHeight - parseFloat(getComputedStyle(cairn).bottom) - 12;
+    k = Math.min(kMax, room / Math.max(...stones.map(s => s.ty + s.top)));
+    cairn.style.transform = `translateX(-50%) scale(${k})`;
+  }
+  const draw = s => s.el.style.transform = `translate(${s.x - s.w / 2}px,${s.h / 2 - s.y}px) rotate(${s.r}deg)`;
+  function run() {
+    if (calm) { stones.forEach(s => { if (s !== held) { s.x = s.tx; s.y = s.ty; draw(s); } }); return; }
+    if (!raf) { let last = performance.now(); raf = requestAnimationFrame(function tick(now) {
+      const dt = Math.max(0, Math.min(32, now - last)) / 16.7; last = now; let busy = false;
+      for (const s of stones) {
+        if (s === held) continue;
+        s.x += (s.tx - s.x) * (1 - Math.pow(.72, dt));
+        if (s.y > s.ty) {                      // 떨어짐: 닿으면 살짝 튐
+          s.v -= 1.1 * dt; s.y += s.v * dt;
+          if (s.y <= s.ty) { s.y = s.ty; s.v = s.v < -5 ? -s.v * .16 : 0; }
+        } else if (s.v > 0) { s.y += s.v * dt; }
+        else { s.v = 0; s.y += (s.ty - s.y) * (1 - Math.pow(.72, dt)); }   // 아래에 돌이 끼어들면 밀려 올라감
+        if (Math.abs(s.tx - s.x) + Math.abs(s.ty - s.y) < .2 && !s.v) { s.x = s.tx; s.y = s.ty; } else busy = true;
+        draw(s);
+      }
+      raf = busy ? requestAnimationFrame(tick) : 0;
+    }); }
+  }
   // 화면이 낮거나 좁으면 탑 전체를 비율대로 줄임
   function fit() {
-    cairn.style.transform = 'translateX(-50%)';
-    const st = document.querySelector('.stage').getBoundingClientRect();
-    const h = cairn.offsetHeight, w = Math.max(...STONES.map(s => s.w)) + 40;
-    const k = Math.min(1.25, (st.height * .92 - innerHeight * .05) / h, (innerWidth * (innerWidth < 740 ? .62 : .8)) / w);
-    cairn.style.transform = `translateX(-50%) scale(${k})`;
+    const H = stage.clientHeight, w = Math.max(...STONES.map(s => s.w)) + 40;
+    kMax = Math.min(1.25, (H * .92 - innerHeight * .05) / baseH, (innerWidth * (innerWidth < 740 ? .62 : .8)) / w);
     // 모바일: 탑을 남는 공간의 세로 가운데로 (PC는 바닥 쪽 그대로)
-    cairn.style.bottom = innerWidth < 740 ? Math.max(0, (st.height - h * k) / 2) + 'px' : '';
+    cairn.style.bottom = innerWidth < 740 ? Math.max(0, (H - baseH * kMax) / 2) + 'px' : '';
+    settle();
   }
-  let loaded = 0;
-  els.forEach((el, i) => el.querySelector('img').onload = () => {
-    if (++loaded < els.length) return;
-    fit(); cairn.style.visibility = 'visible';
-  });
-  addEventListener('resize', fit);
+  function start() {
+    stones.forEach(outline);
+    let top = 0;
+    stones.forEach((s, i) => {                 // STONES에 적힌 처음 모양
+      s.tx = s.x; s.ty = top - s.lap + s.h / 2; top = s.ty + s.h / 2;
+      const b = stones[i - 1];
+      if (b) sinks.set(pair(s, b), touchY(s, s.tx, b, b.tx, b.ty) - s.ty);
+    });
+    baseH = top;
+    cairn.style.width = Math.max(...STONES.map(s => s.w)) + 'px'; cairn.style.height = baseH + 'px';
+    fit();
+    stones.forEach(s => { s.x = s.tx; s.y = s.ty; draw(s); });
+    cairn.style.visibility = 'visible';
+    requestAnimationFrame(() => cairn.classList.add('ready'));
+    addEventListener('resize', fit);
+    stones.forEach(grab);
+  }
+  function grab(s) {
+    let id = null, px, py, ox, oy;
+    s.el.addEventListener('pointerdown', e => {
+      if (held || id !== null || e.button) return;
+      e.preventDefault();
+      id = e.pointerId; px = e.clientX; py = e.clientY; ox = s.x; oy = s.y;
+      s.el.setPointerCapture(id);
+    });
+    s.el.addEventListener('pointermove', e => {
+      if (e.pointerId !== id) return;
+      const dx = e.clientX - px, dy = e.clientY - py;
+      if (held !== s) {
+        if (held || Math.hypot(dx, dy) < 4) return;   // 톡 건드린 정도로는 탑이 무너지지 않게
+        held = s; s.v = 0; s.el.classList.add('held'); s.el.style.zIndex = 99;
+        settle();                                     // 빠진 자리 위의 돌들이 내려앉음
+      }
+      const roof = (stage.clientHeight - parseFloat(getComputedStyle(cairn).bottom)) / k - s.top;
+      s.x = clampX(s, ox + dx / k);
+      s.y = Math.max(s.foot - 40, Math.min(roof, oy - dy / k));
+      draw(s);
+    });
+    const drop = e => {
+      if (e.pointerId !== id) return;
+      id = null;
+      if (held !== s) return;
+      held = null; s.el.classList.remove('held');
+      settle(s);
+    };
+    s.el.addEventListener('pointerup', drop);
+    s.el.addEventListener('pointercancel', drop);
+    s.el.addEventListener('lostpointercapture', drop);
+  }
+  Promise.all(stones.map(s => s.img.decode().catch(() => {}))).then(start);
 })();
 
 // 클릭 소리: 우주선 버튼 같은 짧은 '삐용' (파일 없이 브라우저에서 합성). 소리가 들리도록 0.15초 뒤에 이동.
